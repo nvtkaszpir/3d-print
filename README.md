@@ -27,6 +27,10 @@ Use at your own risk.
 
   ![flow](./node-red-prusa-link-to-slack/flow.png)
 
+- [nozzle-wiper](nozzle-wiper/README.md)
+  Python script to generate a zigzag for nozzle wipe depending where the wiper
+  is placed.
+
 - [obico-ml-api-only](obico-ml-api-only/README.md)
   run Obico ML API without anything, so you can use it with other projects.
   Also script to draw detections on images.
