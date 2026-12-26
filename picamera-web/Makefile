@@ -3,6 +3,11 @@ GIT_SOURCE := $(shell git config --get remote.origin.url)
 
 SHELL := /bin/bash
 
+# outside a virtualenv install into the user site-packages of /usr/bin/python3 (what pip3 did as non-root),
+# so apt-only modules such as python3-libcamera (needed by picamera2) stay importable;
+# the explicit path matters: uv resolves a bare `python3` request to the newest interpreter it finds
+UV_PIP_TARGET := $(if $(VIRTUAL_ENV),,--python /usr/bin/python3 --prefix $(HOME)/.local)
+
 
 help:
 	@grep -E '(^[0-9a-zA-Z_-]+:.*?##.*$$)|(^##)' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[32m%-30s\033[0m %s\n", $$1, $$2}' | sed -e 's/\[32m##/[33m/'
@@ -11,11 +16,11 @@ version: ## show git version
 	@echo GIT_COMMIT is $(GIT_COMMIT)
 
 deps: ## install dependencies
-	pip3 install -r requirements.txt
+	uv pip install $(UV_PIP_TARGET) -r requirements.txt
 
 deps-dev: ## install dependencies for development
 	sudo apt install -y libcap-dev
-	pip3 install -r requirements-dev.txt
+	uv pip install $(UV_PIP_TARGET) -r requirements-dev.txt
 
 fmt: ## run black
 	black app.py

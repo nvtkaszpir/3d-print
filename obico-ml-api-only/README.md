@@ -46,7 +46,9 @@ with `snapshot` mode will work.
 To run additional script `draw_detections.py` you may need some local dependencies:
 
 ```shell
-pip install -r requirements.txt
+uv venv
+source .venv/bin/activate
+uv pip install -r requirements.txt
 
 ```
 

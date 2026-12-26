@@ -34,6 +34,7 @@ Generally note to self:
 
 ```shell
 sudo apt-get install -y libcap-dev curl
+curl -LsSf https://astral.sh/uv/install.sh | sh
 pyenv virtialenv picam
 pyenv activate picam
 make deps-dev
