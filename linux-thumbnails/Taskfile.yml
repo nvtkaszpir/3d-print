@@ -1,0 +1,117 @@
+---
+# https://taskfile.dev
+# Build static bgcode binaries (prusa3d/libbgcode) and test the thumbnailers.
+version: '3'
+
+vars:
+  # prusa3d/libbgcode has no tags; pinned main commit (2026-11-09). Source of every bgcode binary built here.
+  LIBBGCODE_REF: d7353765dfc4b74d2503e4c86f081b5429ecec8b
+  ALPINE_VERSION: '3.21'
+  LINUX_PLATFORMS: linux/amd64 linux/386 linux/arm/v6 linux/arm/v7 linux/arm64
+  FIXTURES_URL: https://raw.githubusercontent.com/prusa3d/libbgcode/{{.LIBBGCODE_REF}}/tests/data
+  PY: uv run --no-project --with-requirements requirements.txt python3
+  SCRIPT: gcode/gcode-with-thumbnail-thumbnailer.py
+
+tasks:
+  bgcode:build:
+    desc: >-
+      Build static bgcode binary into dist/bgcode-linux-<arch> with Docker buildx
+      (host platform, or PLATFORM=linux/arm/v7 etc.)
+    cmds:
+      - >-
+        docker buildx build bgcode
+        --build-arg LIBBGCODE_REF={{.LIBBGCODE_REF}}
+        --build-arg ALPINE_VERSION={{.ALPINE_VERSION}}
+        {{if .PLATFORM}}--platform {{.PLATFORM}}{{end}}
+        --output type=local,dest=dist
+
+  bgcode:build:all:
+    desc: Build static bgcode binaries for all linux platforms (on x86 hosts run `task qemu:setup` first)
+    cmds:
+      - for: {var: LINUX_PLATFORMS}
+        task: bgcode:build
+        vars: {PLATFORM: '{{.ITEM}}'}
+
+  qemu:setup:
+    desc: Register QEMU binfmt handlers so Docker can build and run ARM images on x86
+    cmds:
+      - docker run --privileged --rm tonistiigi/binfmt --install arm,arm64
+
+  bgcode:build:macos:
+    desc: Build bgcode binary natively on macOS into dist/bgcode-darwin-<arch> (MACOS_ARCH=arm64|x86_64)
+    platforms: [darwin]
+    vars:
+      HOST_ARCH: {sh: uname -m}
+      MACOS_ARCH: '{{.MACOS_ARCH | default .HOST_ARCH}}'
+      SUFFIX: '{{if eq .MACOS_ARCH "x86_64"}}amd64{{else}}arm64{{end}}'
+    cmds:
+      - >-
+        bgcode/build.sh {{.LIBBGCODE_REF}} dist/bgcode-darwin-{{.SUFFIX}}
+        -DCMAKE_OSX_ARCHITECTURES={{.MACOS_ARCH}} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+  fixtures:
+    desc: Download test files from libbgcode into testdata/
+    status:
+      - test -f testdata/mini_cube_b.bgcode
+      - test -f testdata/mini_cube_ps2.8.1.bgcode
+      - test -f testdata/mini_cube_ps2.8.1.gcode
+    cmds:
+      - mkdir -p testdata
+      - for: [mini_cube_b.bgcode, mini_cube_ps2.8.1.bgcode, mini_cube_ps2.8.1.gcode]
+        cmd: curl -fsSL -o testdata/{{.ITEM}} {{.FIXTURES_URL}}/{{.ITEM}}
+
+  bgcode:test:
+    desc: Convert a bgcode test file with a bgcode binary (BIN=dist/..., PLATFORM=linux/... runs it in Docker)
+    deps: [fixtures]
+    vars:
+      BIN: '{{.BIN | default "dist/bgcode-linux-amd64"}}'
+    cmds:
+      - >-
+        rm -rf testdata/bin-test && mkdir -p testdata/bin-test
+        && cp testdata/mini_cube_ps2.8.1.bgcode testdata/bin-test/cube.bgcode
+      - >-
+        {{if .PLATFORM}}docker run --rm --platform {{.PLATFORM}} --user "$(id -u):$(id -g)"
+        -v "$PWD:/w" -w /w alpine:{{.ALPINE_VERSION}} {{end}}./{{.BIN}} testdata/bin-test/cube.bgcode
+      - grep -q '^; thumbnail_QOI begin 313x173' testdata/bin-test/cube.gcode
+
+  py:test:
+    desc: Test the python gcode/bgcode thumbnailer (needs uv)
+    deps: [fixtures]
+    cmds:
+      - rm -rf testdata/py-test && mkdir -p testdata/py-test
+      - '{{.PY}} {{.SCRIPT}} testdata/mini_cube_ps2.8.1.bgcode testdata/py-test/qoi-bgcode.png 256'
+      - '{{.PY}} {{.SCRIPT}} testdata/mini_cube_ps2.8.1.gcode testdata/py-test/qoi-gcode.png 256'
+      - '{{.PY}} {{.SCRIPT}} testdata/mini_cube_b.bgcode testdata/py-test/png-bgcode.png'
+      - printf 'G28\nG1 X10 Y10 E1\n' > testdata/py-test/none.gcode
+      - '! {{.PY}} {{.SCRIPT}} testdata/py-test/none.gcode testdata/py-test/none.png'
+      - test ! -e testdata/py-test/none.png
+      - |
+        {{.PY}} -c '
+        from PIL import Image
+        expected = {"qoi-bgcode.png": (256, 141), "qoi-gcode.png": (256, 141), "png-bgcode.png": (220, 124)}
+        for name, size in expected.items():
+            with Image.open("testdata/py-test/" + name) as im:
+                assert im.format == "PNG", (name, im.format)
+                assert im.size == size, (name, im.size)
+        print("ok")
+        '
+
+  bgcode:bin:test:
+    desc: Test the bgcode binary thumbnailer route end to end (BIN=dist/...)
+    deps: [fixtures]
+    vars:
+      BIN: '{{.BIN | default "dist/bgcode-linux-amd64"}}'
+    cmds:
+      - mkdir -p testdata/bin-path testdata/py-test && install -m 0755 {{.BIN}} testdata/bin-path/bgcode
+      - >-
+        PATH="$PWD/gcode:$PWD/testdata/bin-path:$PATH"
+        uv run --no-project --with-requirements requirements.txt
+        bash bgcode/bgcode-bin-thumbnailer.sh testdata/mini_cube_ps2.8.1.bgcode testdata/py-test/bin-route.png 256
+      - |
+        {{.PY}} -c '
+        from PIL import Image
+        with Image.open("testdata/py-test/bin-route.png") as im:
+            assert im.format == "PNG", im.format
+            assert im.size == (256, 141), im.size
+        print("ok")
+        '

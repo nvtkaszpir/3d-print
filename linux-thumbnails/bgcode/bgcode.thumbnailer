@@ -1,0 +1,6 @@
+[Thumbnailer Entry]
+Type=X-Thumbnailer
+Name=bgcode Thumbnailer
+TryExec=gcode-with-thumbnail-thumbnailer.py
+Exec=gcode-with-thumbnail-thumbnailer.py %i %o %s
+MimeType=application/x-bgcode;

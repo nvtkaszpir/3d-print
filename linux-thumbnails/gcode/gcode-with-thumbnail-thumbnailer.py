@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 #
 # gcode-with-thumbnail-thumbnailer.py - A Gnome 3 thumbnailer for gcode with an embedded thumbnail
 #
@@ -21,83 +22,63 @@
 #    and  https://github.com/MestreLion/icns-thumbnailer
 
 # added some fixes for JPEG/PNG and GLib
+# Rewritten to use gcode-thumbnail-tool (gcode) and pybgcode (bgcode).
 
-import sys
-import re
-import base64
 import io
-import subprocess
-from gi.repository import GLib
+import sys
+
+import gcode_thumbnail_tool
+from PIL import Image
+
+BGCODE_MAGIC = b"GCDE"
 
 
-try:
-    from PIL import Image
-except ImportError:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "Pillow"])
-    from PIL import Image
-
-try:
-    from gi.repository import GLib
-except ImportError:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "pygobject"])
-    from gi.repository import GLib
+def is_bgcode(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(len(BGCODE_MAGIC)) == BGCODE_MAGIC
 
 
-def install(package):
-    subprocess.check_call([sys.executable, "-m", "pip", "install", package])
+def bgcode_images(path: str) -> list[Image.Image]:
+    import pybgcode  # lazy: the bgcode-bin route only needs gcode-thumbnail-tool
 
-
-def make_thumbnail(inputname, outputname, size=0):
+    f = pybgcode.open(path, "rb")
     try:
-        sourceFile = sys.argv[1]
-        # Read the ENTIRE g-code file into memory
-        with open(sourceFile, "r") as f:
-            lines = f.read()
-        f.close()
-
-        thumb_expresion = "; thumbnail begin.*?\n((.|\n)*?); thumbnail end"
-        size_expresion = "; thumbnail begin [0-9]+x[0-9]+ [0-9]+"
-        size_expresion_group = "; thumbnail begin [0-9]+x[0-9]+ ([0-9]+)"
-
-        thumb_matches = re.findall(thumb_expresion, lines)
-
-        if not thumb_matches:
-            sys.stderr.write("gcode: Thumbnail data not found in %s\n" % sourceFile)
-            return 1
-
-        for idx, match in enumerate(thumb_matches):
-            original = match[0]
-            encoded = original.replace("; ", "")
-            encoded = encoded.replace("\n", "")
-            encoded = encoded.replace("\r", "")
-            decoded = base64.b64decode(encoded)
-            pixbuf = Image.open(io.BytesIO(decoded))
-
-        if size:
-            width, height = pixbuf.size
-            if width > height:
-                if width > size:
-                    height = height * size / width
-                    width = size
-            else:
-                if height > size:
-                    width = width * size / height
-                    height = size
-
-            scaled = pixbuf.resize((int(width), int(height)), Image.LANCZOS)
-        else:
-            scaled = pixbuf
-        # drop alpha channel if saving as jpeg
-        rgb_im = scaled.convert("RGB")
-        rgb_im.save(outputname)
-        sys.stderr.write("gcode: Thumbnail saved: %s\n" % outputname)
-
-    except GLib.GError as e:
-        sys.stderr.write("%s:%d: %s\n" % (e.domain, e.code, e))
-        return e.code
+        thumbs = pybgcode.read_thumbnails(f)
+    finally:
+        pybgcode.close(f)
+    return [Image.open(io.BytesIO(t["bytes"])) for t in thumbs]
 
 
-def main(argv):
+def gcode_images(path: str) -> list[Image.Image]:
+    result = gcode_thumbnail_tool.extract_thumbnails_from_gcode_file(path)
+    return result.images if result else []
+
+
+def fit(image: Image.Image, size: int) -> Image.Image:
+    width, height = image.size
+    if size <= 0 or max(width, height) <= size:
+        return image
+    scale = size / max(width, height)
+    new_size = (max(1, int(width * scale)), max(1, int(height * scale)))
+    return image.resize(new_size, Image.LANCZOS)
+
+
+def make_thumbnail(inputname: str, outputname: str, size: int = 0) -> int:
+    if is_bgcode(inputname):
+        images = bgcode_images(inputname)
+    else:
+        images = gcode_images(inputname)
+    if not images:
+        sys.stderr.write("gcode: Thumbnail data not found in %s\n" % inputname)
+        return 1
+
+    largest = max(images, key=lambda image: image.size[0] * image.size[1])
+    fit(largest, size).convert("RGBA").save(outputname, format="PNG")
+    sys.stderr.write("gcode: Thumbnail saved: %s\n" % outputname)
+    return 0
+
+
+def main(argv) -> int:
     try:
         args = argv[1], argv[2], int((argv[3:4] or [0])[0])
         if len(argv) > 4:

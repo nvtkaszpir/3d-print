@@ -1,0 +1,110 @@
+# Build static bgcode binaries (prusa3d/libbgcode) for linux-thumbnails,
+# upload them as workflow artifacts and publish a release on linux-thumbnails-bgcode-* tags.
+---
+name: linux-thumbnails-bgcode
+
+on:
+  push:
+    branches: [main]
+    tags: ['linux-thumbnails-bgcode-*']
+    paths:
+      - 'linux-thumbnails/bgcode/**'
+      - 'linux-thumbnails/Taskfile.yml'
+      - '.github/workflows/linux-thumbnails-bgcode.yml'
+  pull_request:
+    paths:
+      - 'linux-thumbnails/bgcode/**'
+      - 'linux-thumbnails/Taskfile.yml'
+      - '.github/workflows/linux-thumbnails-bgcode.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: linux-thumbnails
+
+jobs:
+  linux:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux/amd64, name: bgcode-linux-amd64, runner: ubuntu-24.04}
+          - {platform: linux/386, name: bgcode-linux-386, runner: ubuntu-24.04}
+          - {platform: linux/arm/v6, name: bgcode-linux-armv6, runner: ubuntu-24.04}
+          - {platform: linux/arm/v7, name: bgcode-linux-armv7, runner: ubuntu-24.04}
+          - {platform: linux/arm64, name: bgcode-linux-arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        if: startsWith(matrix.platform, 'linux/arm/')
+      - uses: docker/setup-buildx-action@v3
+      - uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build
+        run: task bgcode:build PLATFORM=${{ matrix.platform }}
+      - name: Check static linking
+        run: file dist/${{ matrix.name }} | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+      - name: Test
+        run: task bgcode:test BIN=dist/${{ matrix.name }} PLATFORM=${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: linux-thumbnails/dist/${{ matrix.name }}
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, name: bgcode-darwin-arm64}
+          # cross-compiled on the arm64 runner
+          - {arch: x86_64, name: bgcode-darwin-amd64}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build
+        run: task bgcode:build:macos MACOS_ARCH=${{ matrix.arch }}
+      - name: Check architecture
+        run: file dist/${{ matrix.name }} | tee /dev/stderr | grep -q '${{ matrix.arch }}'
+      - name: Test
+        # Rosetta is not guaranteed on runners, so only the native binary is run
+        if: matrix.arch == 'arm64'
+        run: task bgcode:test BIN=dist/${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: linux-thumbnails/dist/${{ matrix.name }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/linux-thumbnails-bgcode-')
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: linux-thumbnails/dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum bgcode-* > SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$(awk '/^  LIBBGCODE_REF:/{print $2}' Taskfile.yml)
+          notes="Static bgcode binaries built from https://github.com/prusa3d/libbgcode/tree/$ref"
+          notes="$notes (AGPL-3.0; corresponding source at that commit). Run chmod +x after download."
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "$notes"

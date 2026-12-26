@@ -1,6 +1,9 @@
-.PHONY: install 3mf gcode stl
+.PHONY: install 3mf gcode stl bgcode bgcode-mime bgcode-bin kill_thunar
 
-install: 3mf gcode stl kill_thunar
+# architecture suffix of prebuilt bgcode binaries in dist/ (see Taskfile.yml)
+BGCODE_ARCH := $(shell uname -m | sed -e 's/^x86_64$$/amd64/' -e 's/^aarch64$$/arm64/' -e 's/^i[3-6]86$$/386/' -e 's/^armv\([67]\)l$$/armv\1/')
+
+install: 3mf gcode bgcode stl kill_thunar
 
 ## kill thunar (and tublerd which is auto spawned with it)
 kill_thunar:
@@ -30,6 +33,37 @@ gcode:
 
 	mkdir -p ~/.local/share/thumbnailers/
 	cp -f gcode/gcode.thumbnailer ~/.local/share/thumbnailers/gcode.thumbnailer
+
+
+# install mimetype for bgcode files
+bgcode-mime:
+	mkdir -p ~/.local/share/mime/packages/
+	cp -f bgcode/application-x-bgcode.xml ~/.local/share/mime/packages/application-x-bgcode.xml
+	update-mime-database ~/.local/share/mime
+
+
+# assign bgcode thumbnail to the gcode thumbnail extraction script (python pybgcode)
+bgcode: gcode bgcode-mime
+	mkdir -p ~/.local/share/thumbnailers/
+	cp -f bgcode/bgcode.thumbnailer ~/.local/share/thumbnailers/bgcode.thumbnailer
+
+
+# alternative to bgcode target: convert bgcode via bgcode binary, then extract thumbnail from gcode
+# uses bgcode from PATH, else installs dist/bgcode-linux-<arch> to ~/.local/bin/bgcode
+# replaces the thumbnailer installed by bgcode target (and vice versa)
+bgcode-bin: gcode bgcode-mime
+	mkdir -p ~/.local/bin ~/.local/share/thumbnailers/
+	if command -v bgcode >/dev/null; then \
+		echo "bgcode: using $$(command -v bgcode)"; \
+	elif [ -f dist/bgcode-linux-$(BGCODE_ARCH) ]; then \
+		install -m 0755 dist/bgcode-linux-$(BGCODE_ARCH) ~/.local/bin/bgcode; \
+	else \
+		echo "dist/bgcode-linux-$(BGCODE_ARCH) missing: run 'task bgcode:build' or download it from the GitHub release" >&2; \
+		exit 1; \
+	fi
+	cp -f bgcode/bgcode-bin-thumbnailer.sh ~/.local/bin/bgcode-bin-thumbnailer.sh
+	chmod +x ~/.local/bin/bgcode-bin-thumbnailer.sh
+	cp -f bgcode/bgcode-bin.thumbnailer ~/.local/share/thumbnailers/bgcode.thumbnailer
 
 
 # install stl thumbnail extration script
